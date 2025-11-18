@@ -13,6 +13,11 @@ METRICS = {
 
 }
 STAT_INTERVAL = os.environ.get('STAT_INTERVAL', 'day')
+
+# Update interval in seconds (default 3 minutes to stay under 20 requests/hour limit)
+# With 3 minutes (180 seconds), we make max 20 requests per hour (60*60/180 = 20)
+UPDATE_INTERVAL = int(os.environ.get('UPDATE_INTERVAL', 180))
+
 # LOG = {
 #     "FORMAT" : os.environ.get('LOG_FORMAT', 'json'),
 #     "LEVEL" : os.environ.get("LOG_LEVEL", "INFO").upper

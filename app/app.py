@@ -1,8 +1,10 @@
-from settings import SMSC, METRICS, STAT_INTERVAL
+from settings import SMSC, METRICS, STAT_INTERVAL, UPDATE_INTERVAL
 import smsc_api
 from flask import Flask, make_response
 import datetime
 import logging
+import threading
+import time
 #from pythonjsonlogger import jsonlogger
 
 app = Flask(__name__)
@@ -17,6 +19,17 @@ logHandler = logging.StreamHandler()
 #     formatter = LOG['FORMAT']
 # logHandler.setFormatter(formatter)
 # logger.addHandler(logHandler)
+
+# Global cache for metrics data
+metrics_cache = {
+    'data': None,
+    'last_update': None,
+    'lock': threading.Lock()
+}
+
+# Background update thread
+update_thread = None
+stop_flag = threading.Event()
 
 def generateMetrics():
     curr_dt = datetime.datetime.now()
@@ -138,16 +151,80 @@ def generateMetrics():
             data = data + f'{str(messages_raw[3][item])} 1 {timestamp}\n'
 
     return data
- 
+
+
+def updateMetricsCache():
+    """Update metrics cache with fresh data from SMSC API"""
+    try:
+        logger.info("Updating metrics cache...")
+        data = generateMetrics()
+        with metrics_cache['lock']:
+            metrics_cache['data'] = data
+            metrics_cache['last_update'] = time.time()
+        logger.info(f"Metrics cache updated successfully at {datetime.datetime.now()}")
+    except Exception as e:
+        logger.error(f"Error updating metrics cache: {e}")
+
+
+def backgroundUpdater():
+    """Background thread function that periodically updates metrics"""
+    logger.info(f"Starting background updater with interval {UPDATE_INTERVAL} seconds")
+
+    # Initial update
+    updateMetricsCache()
+
+    # Periodic updates
+    while not stop_flag.is_set():
+        stop_flag.wait(UPDATE_INTERVAL)
+        if not stop_flag.is_set():
+            updateMetricsCache()
+
+
+def startBackgroundUpdater():
+    """Start the background updater thread"""
+    global update_thread
+    if update_thread is None or not update_thread.is_alive():
+        update_thread = threading.Thread(target=backgroundUpdater, daemon=True)
+        update_thread.start()
+        logger.info("Background updater thread started")
 
 
 #### FRONT ####
 @app.route('/metrics', methods=['GET'])
 def metircs():
+    # Return cached data if available
+    with metrics_cache['lock']:
+        if metrics_cache['data'] is not None:
+            data = metrics_cache['data']
+            last_update = metrics_cache['last_update']
+        else:
+            # Fallback: generate metrics on-demand if cache is empty
+            logger.warning("Metrics cache is empty, generating on-demand")
+            data = generateMetrics()
+            last_update = time.time()
 
-    response = make_response(generateMetrics(), 200)
+    response = make_response(data, 200)
     response.mimetype = "text/plain"
+    response.headers['X-Last-Update'] = str(int(last_update))
     return response
 
+
+@app.route('/health', methods=['GET'])
+def health():
+    """Health check endpoint"""
+    with metrics_cache['lock']:
+        cache_age = time.time() - metrics_cache['last_update'] if metrics_cache['last_update'] else None
+
+    status = {
+        'status': 'healthy' if cache_age and cache_age < UPDATE_INTERVAL * 2 else 'degraded',
+        'cache_age_seconds': cache_age,
+        'update_interval': UPDATE_INTERVAL
+    }
+
+    return status, 200
+
+
 if __name__ == "__main__":
-    app.run(host= '0.0.0.0')
+    # Start background updater before running the app
+    startBackgroundUpdater()
+    app.run(host='0.0.0.0')
